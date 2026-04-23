@@ -184,6 +184,25 @@ defmodule Lotus.Source.Adapters.Ecto.Dialects.Postgres do
     """
 
     %{rows: rows} = repo.query!(sql, [schemas])
+    tables = Enum.map(rows, fn [schema, table] -> {schema, table} end)
+
+    if include_views?, do: tables ++ list_matviews(repo, schemas), else: tables
+  end
+
+  # Materialized views live in pg_class (relkind = 'm') and are not exposed
+  # through information_schema.tables, so we union them in separately when the
+  # caller opts into view results.
+  defp list_matviews(repo, schemas) do
+    sql = """
+    SELECT n.nspname, c.relname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind = 'm'
+      AND n.nspname = ANY($1::text[])
+    ORDER BY n.nspname, c.relname
+    """
+
+    %{rows: rows} = repo.query!(sql, [schemas])
     Enum.map(rows, fn [schema, table] -> {schema, table} end)
   end
 
@@ -221,13 +240,55 @@ defmodule Lotus.Source.Adapters.Ecto.Dialects.Postgres do
 
     %{rows: rows} = repo.query!(sql, [schema, table])
 
-    Enum.map(rows, fn [name, type, char_len, num_prec, num_scale, nullable, default, is_pk] ->
+    case rows do
+      [] ->
+        get_matview_columns(repo, schema, table)
+
+      _ ->
+        Enum.map(rows, fn [name, type, char_len, num_prec, num_scale, nullable, default, is_pk] ->
+          %{
+            name: name,
+            type: format_postgres_type(type, char_len, num_prec, num_scale),
+            nullable: nullable == "YES",
+            default: default,
+            primary_key: is_pk || false
+          }
+        end)
+    end
+  end
+
+  # information_schema.columns excludes materialized views, so fall back to
+  # pg_attribute when the standard lookup returns nothing.
+  defp get_matview_columns(repo, schema, table) do
+    sql = """
+    SELECT
+      a.attname,
+      pg_catalog.format_type(a.atttypid, a.atttypmod),
+      NOT a.attnotnull,
+      pg_catalog.pg_get_expr(d.adbin, d.adrelid)
+    FROM pg_catalog.pg_attribute a
+    LEFT JOIN pg_catalog.pg_attrdef d
+      ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+    WHERE a.attrelid = (
+      SELECT c.oid
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'm'
+    )
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+    ORDER BY a.attnum
+    """
+
+    %{rows: rows} = repo.query!(sql, [schema, table])
+
+    Enum.map(rows, fn [name, type, nullable, default] ->
       %{
         name: name,
-        type: format_postgres_type(type, char_len, num_prec, num_scale),
-        nullable: nullable == "YES",
+        type: type,
+        nullable: nullable || false,
         default: default,
-        primary_key: is_pk || false
+        primary_key: false
       }
     end)
   end
@@ -275,6 +336,24 @@ defmodule Lotus.Source.Adapters.Ecto.Dialects.Postgres do
     FROM information_schema.tables
     WHERE table_name = $1 AND table_schema = ANY($2::text[])
     ORDER BY array_position($2::text[], table_schema) NULLS LAST
+    LIMIT 1
+    """
+
+    case repo.query(sql, [table, schemas]) do
+      {:ok, %{rows: [[schema]]}} -> schema
+      _ -> resolve_matview_schema(repo, table, schemas)
+    end
+  end
+
+  defp resolve_matview_schema(repo, table, schemas) do
+    sql = """
+    SELECT n.nspname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relname = $1
+      AND c.relkind = 'm'
+      AND n.nspname = ANY($2::text[])
+    ORDER BY array_position($2::text[], n.nspname) NULLS LAST
     LIMIT 1
     """
 

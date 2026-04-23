@@ -71,6 +71,7 @@
 
 ### Added
 
+- Postgres dialect now discovers materialized views. `list_tables/3` unions matviews (`pg_class.relkind = 'm'`) into the results when `include_views?` is true, and `get_table_schema/3` / `resolve_table_schema/3` fall back to `pg_attribute` / `pg_class` when `information_schema` returns nothing (matviews are absent from `information_schema`). Base-table behaviour is unchanged.
 - `Lotus.Source.Adapters.Ecto.Dialect` behaviour for SQL-specific callbacks (`source_type/0`, `ecto_adapter/0`, plus all existing dialect callbacks) (#193)
 - `can_handle?/1` and `wrap/2` optional callbacks on `Lotus.Source.Adapter` for pluggable adapter registration (#193)
 - `source_adapters` config option — list of external adapter modules with `can_handle?/1` and `wrap/2` (#193)
