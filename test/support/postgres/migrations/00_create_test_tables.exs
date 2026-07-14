@@ -33,5 +33,10 @@ defmodule Lotus.Test.Repo.Migrations.CreateTestTables do
       add(:name, :string, null: false)
       add(:ref_id, :uuid)
     end
+
+    execute(
+      "CREATE MATERIALIZED VIEW test_user_summary AS SELECT id, name, active FROM test_users",
+      "DROP MATERIALIZED VIEW test_user_summary"
+    )
   end
 end

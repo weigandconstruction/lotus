@@ -137,6 +137,7 @@ defmodule Lotus.SchemaTest do
       assert is_list(tables)
       assert {"public", "test_users"} in tables
       assert {"public", "test_posts"} in tables
+      assert {"public", "test_user_summary"} in tables
     end
 
     @tag :postgres
@@ -190,6 +191,17 @@ defmodule Lotus.SchemaTest do
       column_names = Enum.map(schema, & &1.name)
       assert "id" in column_names
       assert "name" in column_names
+    end
+
+    @tag :postgres
+    test "gets schema for a materialized view" do
+      {:ok, schema} = Schema.get_table_schema(Lotus.Test.Repo, "test_user_summary")
+
+      assert Enum.map(schema, & &1.name) == ["id", "name", "active"]
+
+      assert Enum.all?(schema, fn column ->
+               column.primary_key == false and column.default == nil
+             end)
     end
 
     @tag :postgres
